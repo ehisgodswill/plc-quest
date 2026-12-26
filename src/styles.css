@@ -1,0 +1,25 @@
+:root{--y:#FFF07C;--g:#84B46A;--r:#D64045;--b:#47769A;--k:#3D3629}
+*{box-sizing:border-box}
+body{margin:0;background:#FFFBE0;color:var(--k);font:600 16px/1.5 Nunito,system-ui,sans-serif}
+h1,h2,h3{font-family:Fredoka,system-ui,sans-serif;margin:0 0 8px;line-height:1.2}
+header{display:flex;flex-wrap:wrap;gap:16px;align-items:center;padding:12px 24px;background:var(--y);border-bottom:3px solid var(--k)}
+header strong{font:700 26px Fredoka,sans-serif;margin-right:auto}
+a{color:var(--k)}
+.page{display:flex;flex-wrap:wrap;gap:24px;padding:24px;align-items:flex-start}
+.card{background:#fff;border:3px solid var(--k);border-radius:18px;box-shadow:5px 5px 0 var(--k);padding:18px;min-width:0}
+.yellow{background:var(--y)}
+.grow{flex:1 1 420px;min-width:0}.side{flex:0 1 280px}
+.stack{display:flex;flex-direction:column;gap:18px}
+.row{display:flex;flex-wrap:wrap;gap:10px;align-items:center}
+.btn,select{display:inline-block;font:700 16px Fredoka,sans-serif;min-height:44px;padding:8px 16px;border:3px solid var(--k);border-radius:14px;box-shadow:3px 3px 0 var(--k);background:#fff;color:var(--k);text-decoration:none;cursor:pointer}
+.btn.g{background:var(--g)}.btn.r{background:var(--r);color:#fff}.btn.b{background:var(--b);color:#fff}.btn.y{background:var(--y)}
+:focus-visible{outline:4px solid var(--b)}
+.menu a{display:block;padding:8px 10px;border-radius:10px;text-decoration:none}.menu a.active{background:var(--y);border:2px solid var(--k)}
+.num{width:60px;height:60px;border-radius:50%;border:3px solid var(--k);display:grid;place-items:center;font:700 26px Fredoka,sans-serif}
+.rung{border-left:6px solid var(--k);padding-left:10px;margin:14px 0}.branch{margin:8px 0}
+.live{background:var(--g)!important}
+.split{display:flex;flex-wrap:wrap;gap:20px;align-items:flex-start}.split>.editor{flex:2 1 440px}.split>.plant{flex:1 1 240px}
+.overlay{position:relative}.overlay>.plant{position:fixed;right:16px;bottom:16px;width:min(300px,calc(100vw - 32px));max-height:60vh;overflow:auto;z-index:5}
+.overlay>.editor{padding-bottom:320px}
+.machine{display:inline-grid;place-items:center;width:84px;height:84px;border-radius:50%;border:3px solid var(--k);background:#ddd;margin:6px;font-size:13px;text-align:center}
+@media(max-width:700px){.side{flex:1 1 100%}.page{padding:14px}}
