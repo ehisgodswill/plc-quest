@@ -1,0 +1,715 @@
+import {
+  addEdge,
+  applyEdgeChanges,
+  applyNodeChanges,
+  Connection,
+  DefaultEdgeOptions,
+  Edge as FlowEdge,
+  Node as FlowNode,
+  OnEdgesChange,
+  OnNodesChange,
+  ReactFlowInstance,
+  SelectionMode,
+  SnapGrid,
+  XYPosition,
+} from '@xyflow/react'
+import { debounce, isEqual } from 'lodash'
+import {
+  DragEvent,
+  MouseEvent,
+  type PointerEvent as ReactPointerEvent,
+  type SyntheticEvent,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from 'react'
+
+import { mapsEqual, useContentStable } from '../../../../hooks/use-content-stable'
+import { useDebugCompositeKey } from '../../../../hooks/use-debug-composite-key'
+import {
+  useDebugBoolValuesMap,
+  useDebugForcedVariablesMap,
+  useIsDebuggerVisible,
+} from '../../../../hooks/use-debug-value'
+import { usePouSnapshot } from '../../../../hooks/use-pou-snapshot'
+import { useStableCallback } from '../../../../hooks/use-stable-callback'
+import { useOpenPLCStore, useOpenPLCStoreApi } from '../../../../store'
+import type { FBDRungState } from '../../../../store/slices/fbd'
+import { type GraphicalElementModalData, graphicalElementModalFor } from '../../../../store/slices/modal'
+import { cn } from '../../../../utils/cn'
+import { fbdNodesInView, flowViewRect } from '../../../../utils/debug-diagram-viewport'
+import { getFbdBlockType, isFbdBlockDrag } from '../../../../utils/graphical/drag-detection'
+import { getFunctionBlockVariablesToCleanup } from '../../../../utils/graphical/get-function-block-variables-to-cleanup'
+import { findOccupiedInOutPin } from '../../../../utils/graphical/in-out-pin-rules'
+import { isFbdPlacementElement, PLACEMENT_TARGET_ATTRIBUTE } from '../../../../utils/graphical/placement-elements'
+import { newGraphicalEditorNodeID } from '../../../../utils/new-graphical-editor-node-id'
+import { CustomFbdNodeTypes, customNodeTypes } from '../../../_atoms/graphical-editor/fbd'
+import { BlockNode } from '../../../_atoms/graphical-editor/fbd/utils/types'
+import { getVariableRestrictionType } from '../../../_atoms/graphical-editor/utils'
+import { ReactFlowPanel } from '../../../_atoms/react-flow'
+import { toast } from '../../../_features/[app]/toast/use-toast'
+import {
+  useBoundEditorModel,
+  useBoundPou,
+  useIsGraphicalEditorActive,
+} from '../../../_features/[workspace]/editor/graphical/active-context'
+import BlockElement from '../../../_features/[workspace]/editor/graphical/elements/fbd/block'
+import { useGraphicalPlacement } from '../../../_features/[workspace]/editor/graphical/placement/placement-context'
+import { computeFBDEdgeStates } from './fbd-debug-states'
+import { buildGenericNode } from './fbd-utils/nodes'
+import { useFBDClipboard } from './fbd-utils/useCopyPaste'
+
+interface FBDProps {
+  rung: FBDRungState
+  nodeDivergences?: string[]
+  isDebuggerActive?: boolean
+}
+
+const EDGE_COLOR_TRUE = '#00FF00'
+
+const DEFAULT_EDGE_OPTIONS: DefaultEdgeOptions = {
+  type: 'smoothstep',
+}
+const SNAP_GRID: SnapGrid = [16, 16]
+const PRO_OPTIONS = { hideAttribution: true }
+const CONTROLS_CONFIG = { showInteractive: false }
+const PLACEMENT_SWALLOW_MS = 500
+const PLACEMENT_EXCLUDED_SELECTOR = '.react-flow__controls, .react-flow__minimap, .react-flow__panel'
+
+const fbdEdgeStatesEqual = (previous: Map<string, boolean> | null, next: Map<string, boolean> | null): boolean =>
+  previous !== null && next !== null && mapsEqual(previous, next)
+
+export const FBDBody = ({ rung, nodeDivergences = [], isDebuggerActive = false }: FBDProps) => {
+  const store = useOpenPLCStoreApi()
+  const pouName = useBoundPou()
+  const editor = useBoundEditorModel()
+  const updateModelVariables = useOpenPLCStore((state) => state.editorActions.updateModelVariables)
+  const fbdFlowActions = useOpenPLCStore((state) => state.fbdFlowActions)
+  const deleteVariable = useOpenPLCStore((state) => state.projectActions.deleteVariable)
+  const { closeModal, openModal } = useOpenPLCStore((state) => state.modalActions)
+  const blockElementModal = useOpenPLCStore((state) => state.modals['block-fbd-element'])
+  const blockElement = graphicalElementModalFor(blockElementModal, pouName)
+  const pous = useOpenPLCStore((state) => state.project.data.pous)
+  const hasProgramInstance = useOpenPLCStore((state) =>
+    state.project.data.configurations.resource.instances.some((instance) => instance.program === pouName),
+  )
+  const isDebuggerVisible = useIsDebuggerVisible()
+  const debugVariableValues = useDebugBoolValuesMap()
+  const debugForcedVariables = useDebugForcedVariablesMap()
+  const { captureAndPush } = usePouSnapshot()
+
+  const pouRef = pous.find((pou) => pou.name === pouName)
+  const getCompositeKey = useDebugCompositeKey()
+  const [rungLocal, setRungLocal] = useState<FBDRungState>(rung)
+  const [dragging, setDragging] = useState(false)
+
+  const [reactFlowInstance, setReactFlowInstance] = useState<ReactFlowInstance | null>(null)
+  const reactFlowViewportRef = useRef<HTMLDivElement>(null)
+  const isEditorActive = useIsGraphicalEditorActive()
+  const setDebugEditorViewport = useOpenPLCStore((state) => state.workspaceActions.setDebugEditorViewport)
+  const tracksDebugView = isDebuggerActive && isEditorActive && reactFlowInstance !== null
+  const debugViewFrameRef = useRef(0)
+
+  const reportDebugView = useStableCallback(() => {
+    debugViewFrameRef.current = 0
+    const pane = reactFlowViewportRef.current?.querySelector<HTMLElement>('.react-flow')
+    if (!reactFlowInstance || !pane) return
+    const { clientWidth: width, clientHeight: height } = pane
+    const view = flowViewRect(reactFlowInstance.getViewport(), width, height)
+    const elementIds =
+      width > 0 && height > 0 ? fbdNodesInView(reactFlowInstance.getNodes(), reactFlowInstance.getEdges(), view) : []
+    setDebugEditorViewport({ pouName, elementIds })
+  })
+  const scheduleDebugView = useStableCallback(() => {
+    if (debugViewFrameRef.current === 0) debugViewFrameRef.current = requestAnimationFrame(reportDebugView)
+  })
+
+  useEffect(() => {
+    const pane = reactFlowViewportRef.current
+    if (!tracksDebugView || !pane) return
+    reportDebugView()
+    const observer = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(scheduleDebugView)
+    observer?.observe(pane)
+    return () => {
+      observer?.disconnect()
+      cancelAnimationFrame(debugViewFrameRef.current)
+      debugViewFrameRef.current = 0
+    }
+  }, [tracksDebugView, rungLocal.nodes, rungLocal.edges, reportDebugView, scheduleDebugView])
+
+  const placement = useGraphicalPlacement()
+  const armedElement = placement?.language === 'fbd' && !isDebuggerActive ? placement.armed : null
+  const swallowUntilRef = useRef(0)
+
+  const insideViewportRef = useRef(false)
+  const mousePositionRef = useRef<XYPosition>({ x: 0, y: 0 })
+  useFBDClipboard({
+    mousePositionRef,
+    insideViewportRef,
+    reactFlowInstance,
+    rung,
+    viewportRef: reactFlowViewportRef,
+    handleDeleteNodes: (nodes, edges) => {
+      handleOnDelete(nodes, edges)
+    },
+  })
+
+  const nodeTypes = useMemo(() => customNodeTypes, [])
+  const canZoom = useMemo(() => {
+    if (editor.type === 'plc-graphical' && editor.graphical.language === 'fbd') {
+      return editor.graphical.canEditorZoom
+    }
+    return false
+  }, [editor])
+  const canPan = useMemo(() => {
+    if (editor.type === 'plc-graphical' && editor.graphical.language === 'fbd') {
+      return editor.graphical.canEditorPan
+    }
+    return false
+  }, [editor])
+
+  const debugEdgeStates = useMemo(
+    () =>
+      isDebuggerVisible
+        ? computeFBDEdgeStates(rungLocal.nodes, rungLocal.edges, {
+            isFunctionBlockPou: pouRef?.pouType === 'function-block',
+            hasProgramInstance,
+            getCompositeKey,
+            boolValues: debugVariableValues,
+            forcedValues: debugForcedVariables,
+            pouVariables: pouRef?.interface?.variables,
+          })
+        : null,
+    [
+      isDebuggerVisible,
+      rungLocal.nodes,
+      rungLocal.edges,
+      pouRef?.pouType,
+      hasProgramInstance,
+      getCompositeKey,
+      debugVariableValues,
+      debugForcedVariables,
+      pouRef?.interface?.variables,
+    ],
+  )
+
+  const stableDebugEdgeStates = useContentStable(debugEdgeStates, fbdEdgeStatesEqual)
+
+  const styledEdges = useMemo(() => {
+    if (!stableDebugEdgeStates) {
+      return rungLocal.edges
+    }
+
+    return rungLocal.edges.map((edge) => {
+      if (stableDebugEdgeStates.get(edge.id) === true) {
+        return {
+          ...edge,
+          style: { stroke: EDGE_COLOR_TRUE, strokeWidth: 2 },
+        }
+      }
+
+      return edge
+    })
+  }, [rungLocal.edges, stableDebugEdgeStates])
+
+  const styledNodes = useMemo(() => {
+    if (isDebuggerActive) {
+      return rungLocal.nodes.map((node) => ({
+        ...node,
+        draggable: false,
+        selectable: false,
+        deletable: false,
+      }))
+    }
+
+    return rungLocal.nodes
+  }, [rungLocal.nodes, isDebuggerActive])
+
+  const updateRungLocalFromStore = () => {
+    setRungLocal({
+      ...rung,
+      nodes: rung.nodes.map((node) => ({
+        ...node,
+        data: { ...node.data, hasDivergence: nodeDivergences.includes(node.id) },
+      })),
+    })
+  }
+
+  const updateRungState = () => {
+    const stripDivergence = (node: FlowNode) => {
+      const { hasDivergence: _hd, ...cleanData } = node.data
+      return { ...node, data: cleanData }
+    }
+
+    const rungLocalCopy = {
+      ...rungLocal,
+      nodes: rungLocal.nodes.map(stripDivergence),
+    }
+
+    const rungClean = {
+      ...rung,
+      nodes: rung.nodes.map(stripDivergence),
+    }
+
+    if (dragging || isEqual(rungLocalCopy, rungClean)) {
+      return
+    }
+
+    const isNodeLengthEqual = rungLocalCopy.nodes.length === rungClean.nodes.length
+    const isNodeDataEqual =
+      isNodeLengthEqual &&
+      rungLocalCopy.nodes.every((localNode, idx) => {
+        const rungNode = rungClean.nodes[idx]
+        return rungNode && isEqual(localNode.data, rungNode.data)
+      })
+
+    const updatedNodes = isNodeDataEqual
+      ? rungLocalCopy.nodes
+      : isNodeLengthEqual
+        ? rungClean.nodes.map((node, index) => {
+            return {
+              ...rungLocalCopy.nodes[index],
+              data: { ...node.data },
+            }
+          })
+        : rungClean.nodes
+    const selectedNodes = updatedNodes.filter((node) => node.selected)
+
+    fbdFlowActions.setRung({
+      editorName: pouName,
+      rung: {
+        ...rungLocalCopy,
+        nodes: updatedNodes,
+        selectedNodes,
+      },
+    })
+  }
+
+  const debounceUpdateRungRef = useRef(updateRungState)
+  useEffect(() => {
+    debounceUpdateRungRef.current = updateRungState
+  }, [dragging, rungLocal, rung])
+  const debouncedUpdateRungStateCallback = useMemo(() => {
+    const func = () => {
+      debounceUpdateRungRef.current?.()
+    }
+    return debounce(func, 200)
+  }, [])
+
+  useEffect(() => {
+    updateRungLocalFromStore()
+  }, [rung])
+
+  useEffect(() => {
+    debouncedUpdateRungStateCallback()
+    return () => debouncedUpdateRungStateCallback.cancel()
+  }, [rungLocal])
+
+  const handleAddElementByDropping = (
+    position: XYPosition,
+    newNodeType: CustomFbdNodeTypes,
+    library: string | undefined,
+  ) => {
+    captureAndPush(pouName)
+
+    const { libraries } = store.getState()
+    let pouLibrary = undefined
+    if (library) {
+      const [blockLibraryType, blockLibrary, pouName] = library.split('/')
+
+      if (blockLibraryType === 'system') {
+        const libraryPou = libraries.system
+          .find((Library) => Library.name === blockLibrary)
+          ?.pous.find((p) => p.name === pouName)
+        pouLibrary = libraryPou
+          ? {
+              name: libraryPou.name,
+              type: libraryPou.type,
+              variables: libraryPou.variables,
+              documentation: libraryPou.documentation,
+              extensible: libraryPou.extensible ?? false,
+            }
+          : undefined
+      }
+
+      if (blockLibraryType === 'user') {
+        const library = libraries.user.find((library) => library.name === blockLibrary)
+        const pou = pous.find((pou) => pou.name === library?.name)
+        if (!pou) return
+        const variables = (pou.interface?.variables ?? []).map((variable) => ({
+          id: variable.id,
+          name: variable.name,
+          class: variable.class,
+          type: { definition: variable.type.definition, value: variable.type.value.toUpperCase() },
+        }))
+
+        if (pou.pouType === 'function') {
+          const variable = getVariableRestrictionType(pou.interface?.returnType ?? '')
+          variables.push({
+            id: 'OUT',
+            name: 'OUT',
+            class: 'output',
+            type: {
+              definition: (variable.definition as 'array' | 'base-type' | 'user-data-type' | 'derived') ?? 'derived',
+              value: (pou.interface?.returnType ?? '').toUpperCase(),
+            },
+          })
+        }
+
+        pouLibrary = {
+          name: pou.name,
+          type: pou.pouType,
+          variables: variables,
+          documentation: pou.documentation,
+          extensible: false,
+        }
+      }
+
+      if (!pouLibrary) {
+        toast({
+          title: 'Can not add block',
+          description: `The block type ${library} does not exist in the library`,
+          variant: 'fail',
+        })
+        return
+      }
+    }
+
+    const newNode = buildGenericNode({
+      id: newGraphicalEditorNodeID(newNodeType.toUpperCase()),
+      position,
+      nodeType: newNodeType,
+      blockType: pouLibrary,
+    })
+
+    if (!newNode) {
+      toast({
+        title: 'Can not add block',
+        description: `Internal error`,
+        variant: 'fail',
+      })
+      return
+    }
+
+    fbdFlowActions.addNode({
+      node: newNode,
+      editorName: pouName,
+    })
+  }
+
+  const handleOnDelete = (nodes: FlowNode[], edges: FlowEdge[]) => {
+    captureAndPush(pouName)
+
+    if (nodes.length > 0) {
+      fbdFlowActions.removeNodes({
+        nodes: nodes,
+        editorName: pouName,
+      })
+
+      if (pouRef && nodes.length > 0) {
+        const allVariables = pouRef.interface?.variables ?? []
+        const currentRung = store.getState().fbdFlows.find((flow) => flow.name === pouName)?.rung ?? rung
+        const allRungs = [currentRung]
+
+        const variablesToDelete = getFunctionBlockVariablesToCleanup(nodes, allRungs, allVariables)
+
+        variablesToDelete.forEach((variableName) => {
+          const variableIndex = allVariables.findIndex((v) => v.name.toLowerCase() === variableName.toLowerCase())
+
+          if (variableIndex !== -1) {
+            deleteVariable({
+              variableName,
+              scope: 'local',
+              associatedPou: pouName,
+            })
+
+            if (
+              editor.type === 'plc-graphical' &&
+              editor.variable.display === 'table' &&
+              parseInt(editor.variable.selectedRow) === variableIndex
+            ) {
+              updateModelVariables({ display: 'table', selectedRow: -1 })
+            }
+          }
+        })
+      }
+    }
+
+    if (edges.length > 0) {
+      fbdFlowActions.removeEdges({
+        edges: edges,
+        editorName: pouName,
+      })
+    }
+  }
+
+  const handleOnConnect = (connection: Connection) => {
+    const occupiedInOutPin = findOccupiedInOutPin(connection, rungLocal)
+    if (occupiedInOutPin) {
+      toast({
+        title: 'Can not connect',
+        description:
+          `The '${occupiedInOutPin}' pin already has a connection. An in-out pin takes exactly ` +
+          'one variable — remove the existing connection first.',
+        variant: 'fail',
+      })
+      return
+    }
+
+    captureAndPush(pouName)
+
+    setRungLocal((rung) => ({
+      ...rung,
+      edges: addEdge(connection, rung.edges),
+    }))
+
+    fbdFlowActions.onConnect({
+      changes: connection,
+      editorName: pouName,
+    })
+  }
+
+  const onNodesChange: OnNodesChange<FlowNode> = useStableCallback((changes) => {
+    setRungLocal((newRung) => {
+      let nodes = newRung.nodes
+      let selectedNodes: FlowNode[] = newRung.nodes.filter((node) => node.selected)
+
+      changes.forEach((change) => {
+        switch (change.type) {
+          case 'select': {
+            const node = newRung.nodes.find((n) => n.id === change.id) as FlowNode
+            if (change.selected) {
+              selectedNodes.push(node)
+              return
+            }
+            selectedNodes = selectedNodes.filter((n) => n.id !== change.id)
+            return
+          }
+
+          case 'dimensions': {
+            if (change.resizing)
+              nodes = newRung.nodes.map((n) => {
+                if (n.id === change.id) {
+                  return {
+                    ...n,
+                    width: change.dimensions?.width,
+                    height: change.dimensions?.height,
+                    measured: {
+                      width: change.dimensions?.width,
+                      height: change.dimensions?.height,
+                    },
+                  }
+                }
+                return n
+              })
+            return
+          }
+        }
+      })
+
+      return {
+        ...newRung,
+        nodes: applyNodeChanges(changes, nodes),
+        selectedNodes: selectedNodes,
+      }
+    })
+  })
+
+  const onEdgesChange: OnEdgesChange<FlowEdge> = useStableCallback((changes) => {
+    setRungLocal((rung) => ({
+      ...rung,
+      edges: applyEdgeChanges(changes, rung.edges),
+    }))
+  })
+
+  const onNodeDragStart = useStableCallback(() => {
+    captureAndPush(pouName)
+    setDragging(true)
+  })
+
+  const onNodeDragStop = useStableCallback(
+    (_e: globalThis.MouseEvent | globalThis.TouchEvent, _node: FlowNode, nodes: FlowNode[]) => {
+      setDragging(false)
+      fbdFlowActions.setRung({
+        editorName: pouName,
+        rung: {
+          ...rungLocal,
+          nodes: rungLocal.nodes.map((node) => nodes.find((n) => n.id === node.id) ?? node),
+          edges: rungLocal.edges,
+        },
+      })
+    },
+  )
+
+  const onDragEnterViewport = useStableCallback((event: DragEvent) => {
+    event.preventDefault()
+    if (!isFbdBlockDrag(event.dataTransfer)) {
+      return
+    }
+  })
+
+  const onDragLeaveViewport = useStableCallback((event: DragEvent) => {
+    const { relatedTarget } = event
+    if (
+      !reactFlowViewportRef.current ||
+      !relatedTarget ||
+      reactFlowViewportRef.current.contains(relatedTarget as Node)
+    ) {
+      return
+    }
+  })
+
+  const onDragOver = useStableCallback((event: DragEvent) => {
+    if (!reactFlowInstance) return
+    event.preventDefault()
+    event.dataTransfer.dropEffect = 'move'
+  })
+
+  const onDrop = useStableCallback((event: DragEvent) => {
+    event.preventDefault()
+    const blockType = getFbdBlockType(event.dataTransfer)
+
+    if (!blockType || !Object.keys(customNodeTypes).includes(blockType)) {
+      return
+    }
+
+    const library =
+      event.dataTransfer.getData('application/library') === ''
+        ? undefined
+        : event.dataTransfer.getData('application/library')
+
+    const position = reactFlowInstance?.screenToFlowPosition({
+      x: event.clientX,
+      y: event.clientY,
+    }) ?? {
+      x: 0,
+      y: 0,
+    }
+
+    handleAddElementByDropping(position, blockType as CustomFbdNodeTypes, library)
+  })
+
+  const handleNodeDoubleClick = (node: FlowNode) => {
+    const modalToOpen = node.type === 'block' && 'block-fbd-element'
+    if (!modalToOpen) return
+
+    openModal(modalToOpen, { pouName, node } satisfies GraphicalElementModalData)
+  }
+
+  const onDelete = useStableCallback(({ nodes, edges }: { nodes: FlowNode[]; edges: FlowEdge[] }) => {
+    handleOnDelete(nodes, edges)
+  })
+  const onConnect = useStableCallback((connection: Connection) => {
+    handleOnConnect(connection)
+  })
+  const onNodeDoubleClick = useStableCallback((_event: MouseEvent, node: FlowNode) => {
+    handleNodeDoubleClick(node)
+  })
+
+  const backgroundConfig = useMemo(() => ({ id: `fbd-bg-${pouName}` }), [pouName])
+
+  const handleModalClose = () => {
+    closeModal()
+  }
+
+  const handlePlacementPointerDown = (event: ReactPointerEvent) => {
+    if (!armedElement || !placement || event.button !== 0) return
+    event.preventDefault()
+    event.stopPropagation()
+    swallowUntilRef.current = performance.now() + PLACEMENT_SWALLOW_MS
+
+    const onControls = event.target instanceof Element && event.target.closest(PLACEMENT_EXCLUDED_SELECTOR) !== null
+    if (onControls || !reactFlowInstance) {
+      placement.cancel()
+      return
+    }
+
+    const element = placement.consume()
+    if (!element || !isFbdPlacementElement(element)) return
+    const position = reactFlowInstance.screenToFlowPosition({ x: event.clientX, y: event.clientY })
+    handleAddElementByDropping(position, element, undefined)
+  }
+
+  const swallowAfterPlacement = (event: SyntheticEvent) => {
+    if (performance.now() > swallowUntilRef.current) return
+    event.preventDefault()
+    event.stopPropagation()
+    if (event.type === 'click') swallowUntilRef.current = 0
+  }
+
+  return (
+    <div
+      className={cn('h-full w-full rounded-lg border p-1 dark:border-neutral-800', armedElement && 'cursor-crosshair')}
+      ref={reactFlowViewportRef}
+      {...{ [PLACEMENT_TARGET_ATTRIBUTE]: 'fbd' }}
+      onContextMenu={placement?.handleContextMenu}
+      onPointerDownCapture={armedElement ? handlePlacementPointerDown : undefined}
+      onMouseDownCapture={swallowAfterPlacement}
+      onClickCapture={swallowAfterPlacement}
+      onMouseEnter={() => {
+        insideViewportRef.current = true
+      }}
+      onMouseLeave={() => {
+        insideViewportRef.current = false
+        mousePositionRef.current = { x: 0, y: 0 }
+      }}
+      onMouseMove={(event) => {
+        mousePositionRef.current = { x: event.clientX, y: event.clientY }
+      }}
+    >
+      <ReactFlowPanel
+        key={'fbd-react-flow'}
+        background={true}
+        backgroundConfig={backgroundConfig}
+        controls={true}
+        controlsConfig={CONTROLS_CONFIG}
+        viewportConfig={{
+          onInit: setReactFlowInstance,
+
+          nodeTypes,
+          nodes: styledNodes,
+          edges: styledEdges,
+
+          defaultEdgeOptions: DEFAULT_EDGE_OPTIONS,
+
+          nodesDraggable: !isDebuggerActive,
+          nodesConnectable: !isDebuggerActive,
+          elementsSelectable: true,
+
+          onDelete: isDebuggerActive ? undefined : onDelete,
+          onConnect: isDebuggerActive ? undefined : onConnect,
+          onNodeDoubleClick: isDebuggerActive ? undefined : onNodeDoubleClick,
+
+          onDragEnter: isDebuggerActive ? undefined : onDragEnterViewport,
+          onDragLeave: isDebuggerActive ? undefined : onDragLeaveViewport,
+          onDragOver: isDebuggerActive ? undefined : onDragOver,
+          onDrop: isDebuggerActive ? undefined : onDrop,
+
+          onNodesChange: onNodesChange,
+          onEdgesChange: onEdgesChange,
+          onMove: tracksDebugView ? scheduleDebugView : undefined,
+          selectionMode: SelectionMode.Partial,
+
+          onNodeDragStart: isDebuggerActive ? undefined : onNodeDragStart,
+          onNodeDragStop: isDebuggerActive ? undefined : onNodeDragStop,
+
+          preventScrolling: canZoom,
+          panOnDrag: canPan,
+
+          snapGrid: SNAP_GRID,
+          snapToGrid: true,
+
+          proOptions: PRO_OPTIONS,
+        }}
+      />
+      {blockElement && (
+        <BlockElement
+          onClose={handleModalClose}
+          selectedNode={blockElement.node as BlockNode<object>}
+          isOpen={blockElementModal.open}
+        />
+      )}
+    </div>
+  )
+}

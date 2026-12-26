@@ -23,3 +23,30 @@ a{color:var(--k)}
 .overlay>.editor{padding-bottom:320px}
 .machine{display:inline-grid;place-items:center;width:84px;height:84px;border-radius:50%;border:3px solid var(--k);background:#ddd;margin:6px;font-size:13px;text-align:center}
 @media(max-width:700px){.side{flex:1 1 100%}.page{padding:14px}}
+
+.ide{border:3px solid var(--k);border-radius:12px;overflow:hidden;background:#fff}
+.ide button,.ide select,.ide input{font:700 13px Nunito,sans-serif;color:var(--k);cursor:pointer}
+.ide-tabs{display:flex;flex-wrap:wrap;gap:4px;background:var(--b);padding:6px 6px 0}
+.ide-tabs button{border:0;border-radius:8px 8px 0 0;padding:8px 12px;background:#d7e3ec}.ide-tabs button[aria-pressed=true]{background:var(--y)}
+.mode{margin-left:auto;align-self:center;background:#fff;border-radius:8px;padding:2px 10px;font-size:13px}
+.ide-bar{display:flex;flex-wrap:wrap;gap:6px;padding:8px;background:var(--y);border-bottom:3px solid var(--k)}
+.ide-bar button{display:flex;flex-direction:column;align-items:center;min-width:56px;min-height:46px;border:2px solid var(--k);border-radius:8px;background:#fff}
+.ide-bar i{border-left:2px solid var(--k)}
+.ladder{overflow-x:auto;padding:8px;min-height:280px}
+.ide .rung{display:flex;align-items:stretch;min-width:max-content;margin:0;padding:0;border:0;border-bottom:1px dashed #bbb}
+.rung.selected{background:#fffbe0}
+.rung-no{width:44px;border:0;background:#eee}.selected .rung-no{background:var(--g)}
+.branches{flex:1;min-width:220px;border-left:4px solid var(--b);padding:8px 0}
+.wire{display:flex;align-items:flex-end;gap:14px;min-height:64px;padding:0 14px;background:linear-gradient(var(--k),var(--k)) 0 calc(100% - 16px)/100% 2px no-repeat}
+.wire.active{outline:2px dashed var(--b);outline-offset:-2px}
+.coils{display:flex;flex-direction:column;justify-content:center;gap:8px;min-width:130px;padding:8px;border-right:4px solid var(--b)}
+.el{position:relative;display:flex;flex-direction:column;align-items:center;gap:2px}
+.ide .sym{font:800 20px monospace;background:#fff;border:2px solid transparent;border-radius:6px;padding:2px 6px}
+.energised .sym,.energised.box{background:var(--g)}
+.box{border:2px solid var(--k);border-radius:8px;padding:6px 18px;background:#fff}.box input{width:56px}
+.operand{max-width:110px}
+.ide .del{position:absolute;top:-6px;right:-10px;border:0;background:var(--r);color:#fff;border-radius:50%;width:22px;height:22px;line-height:1}
+.end{text-align:center;padding:8px;font-weight:800}
+.status{margin:0;padding:6px 10px;background:#eee;font-size:13px}
+.ope{display:flex;gap:8px;height:520px}.ope>aside{flex:0 0 56px;background:#eef2f6;border-radius:8px;display:flex;flex-direction:column;align-items:center;gap:8px;padding:8px 0}.ope>div{flex:1;min-width:0;overflow:auto}
+.ope-tags{height:200px;overflow:auto;border-bottom:2px solid var(--k);margin-bottom:8px}
